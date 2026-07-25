@@ -6,7 +6,7 @@
 <!-- CSP: 外部通信・外部リソースを一切禁止する。インラインの style/script は
      sha256 ハッシュで個別に許可（'unsafe-inline' は使わない）。
      内容を編集したら `node update-csp.js` でハッシュを更新すること。 -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-rt81Pcv/rwWtuIfP+70p57LbuoH54ANou5nKylFwG5U='; style-src 'sha256-wBldO2BKj3LQidx4M/E859RW3gtUJR5ggF+Z05SOpZ0='; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-FxMi+LG91z7MQMMXwXu4RpLJIkXH5f8TTfPZZaQbslE='; style-src 'sha256-wBldO2BKj3LQidx4M/E859RW3gtUJR5ggF+Z05SOpZ0='; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="description" content="金塊を集めて脱出するロードランナー風のブラウザゲーム。">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='11' fill='%23ffcf4a'/><circle cx='12' cy='12' r='3' fill='%23fff4c0'/></svg>">
@@ -966,6 +966,9 @@ function draw(){
       ctx.fillStyle = '#8fa2cc'; ctx.font = '12px "Courier New",monospace';
       ctx.fillText('HI-SCORE ' + hiScore, cv.width/2, 320);
     }
+    // どのモデルが実装したかを明示する（今後のモデルと区別するため）
+    ctx.fillStyle = '#7a8bb5'; ctx.font = '11px "Courier New",monospace';
+    ctx.fillText('Powered by Claude Opus 5', cv.width/2, 364);
   } else if (mode === 'ready'){
     ctx.fillStyle = 'rgba(5,8,16,.55)'; ctx.fillRect(0, 150, cv.width, 84);
     ctx.fillStyle = '#5ff0d8'; ctx.font = 'bold 22px "Courier New",monospace';
