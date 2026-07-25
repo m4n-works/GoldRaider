@@ -1,0 +1,1094 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<!-- CSP: 外部通信・外部リソースを一切禁止する。インラインの style/script は
+     sha256 ハッシュで個別に許可（'unsafe-inline' は使わない）。
+     内容を編集したら `node update-csp.js` でハッシュを更新すること。 -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-rt81Pcv/rwWtuIfP+70p57LbuoH54ANou5nKylFwG5U='; style-src 'sha256-wBldO2BKj3LQidx4M/E859RW3gtUJR5ggF+Z05SOpZ0='; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="金塊を集めて脱出するロードランナー風のブラウザゲーム。">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='11' fill='%23ffcf4a'/><circle cx='12' cy='12' r='3' fill='%23fff4c0'/></svg>">
+<title>GOLD RAIDER — ロードランナー風</title>
+<style>
+  :root{
+    --bg:#0a0d17; --panel:#131a2b; --line:#26314d;
+    --gold:#ffcf4a; --cyan:#5ff0d8; --red:#ff5a72; --text:#c9d4ee;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:radial-gradient(circle at 50% 0%,#16203a 0%,var(--bg) 70%);
+    color:var(--text); font-family:"Courier New",ui-monospace,monospace;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:10px; padding:12px; min-height:100%;
+  }
+  #wrap{width:100%; max-width:900px}
+  header{
+    display:flex; justify-content:space-between; align-items:center; gap:8px;
+    background:var(--panel); border:1px solid var(--line); border-radius:8px 8px 0 0;
+    padding:8px 12px; font-size:14px; letter-spacing:1px; flex-wrap:wrap;
+  }
+  header .item{white-space:nowrap}
+  header b{color:var(--gold); font-weight:700}
+  #title{color:var(--cyan); font-weight:bold; letter-spacing:3px}
+  canvas{
+    display:block; width:100%; height:auto; background:#070a12;
+    border:1px solid var(--line); border-top:0; border-radius:0 0 8px 8px;
+    image-rendering:pixelated; touch-action:none;
+  }
+  #help{font-size:12px; line-height:1.7; opacity:.75; margin-top:10px; text-align:center}
+  kbd{
+    background:#1d263c; border:1px solid var(--line); border-bottom-width:2px;
+    border-radius:4px; padding:1px 6px; color:#e8eefb; font-size:11px;
+  }
+  #pad{display:none; margin-top:12px; width:100%; max-width:900px;
+       justify-content:space-between; gap:12px; user-select:none}
+  .cluster{display:grid; grid-template-columns:repeat(3,58px); grid-template-rows:repeat(3,58px); gap:6px}
+  .cluster button, .digs button{
+    background:var(--panel); border:1px solid var(--line); border-radius:10px;
+    color:var(--text); font-size:20px; font-family:inherit; touch-action:none;
+  }
+  .cluster button:active,.digs button:active{background:#25324f}
+  .digs{display:flex; gap:8px; align-items:center}
+  .digs button{width:76px; height:76px; font-size:13px; color:var(--gold)}
+  @media (hover:none){ #pad{display:flex} #help{display:none} }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <header>
+    <span id="title">GOLD RAIDER</span>
+    <span class="item">SCORE <b id="hScore">0</b></span>
+    <span class="item">LEVEL <b id="hLevel">1</b></span>
+    <span class="item">GOLD <b id="hGold">0</b></span>
+    <span class="item">LIVES <b id="hLives">♥♥♥</b></span>
+  </header>
+  <canvas id="cv" width="672" height="384"></canvas>
+  <div id="help">
+    移動 <kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> / <kbd>WASD</kbd>
+    穴を掘る <kbd>Z</kbd> 左 ・ <kbd>X</kbd> 右
+    <kbd>P</kbd> ポーズ　<kbd>R</kbd> やり直し　<kbd>M</kbd> 消音　<kbd>Enter</kbd> 開始<br>
+    金塊をすべて集めると隠し梯子が現れる。最上段まで登れば面クリア。
+  </div>
+  <div id="pad">
+    <div class="cluster">
+      <span></span><button data-k="up">▲</button><span></span>
+      <button data-k="left">◀</button><span></span><button data-k="right">▶</button>
+      <span></span><button data-k="down">▼</button><span></span>
+    </div>
+    <div class="digs">
+      <button data-k="digL">DIG◣</button>
+      <button data-k="digR">DIG◢</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+"use strict";
+
+/* ============================================================
+   定数
+   ============================================================ */
+const TS = 24, COLS = 28, ROWS = 16;
+const EMPTY = 0, BRICK = 1, SOLID = 2, LADDER = 3, ROPE = 4, HID = 5;
+const CHAR = { '.':EMPTY, '#':BRICK, '=':SOLID, 'H':LADDER, '-':ROPE, 'S':HID };
+
+const P_SPD = 1.7, P_CLIMB = 1.5, P_FALL = 2.8;
+const E_SPD = 1.05, E_CLIMB = 0.95, E_FALL = 2.4;
+
+const DIG_TIME   = 18;    // 掘るモーション
+const HOLE_LIFE  = 340;   // 穴が塞がるまで
+const HOLE_CLOSE = 50;    // 塞がりかけの演出時間
+const TRAP_TIME  = 150;   // 敵が穴から這い上がるまで
+const RESPAWN    = 90;    // 敵の復活待ち
+
+const SC_GOLD = 250, SC_ENEMY = 75, SC_CLEAR = 1500;
+
+/* ============================================================
+   ステージ ('.'空 '#'レンガ '='岩盤 'H'梯子 '-'ロープ
+             'S'隠し梯子 '$'金塊 '&'自機 'X'敵)
+   ============================================================ */
+const LEVELS = [
+{ name:"FIRST DESCENT", rows:[
+  "....H.......................",
+  "....H.......................",
+  "....H------------...........",
+  "..$.H.........&...........$.",
+  "####H#######################",
+  "....H...H...........H.......",
+  "....H...H-----------H.......",
+  "..$.H...H.....$.....H...X...",
+  "########H###########H#######",
+  "............H.......H.......",
+  "............H-------H.......",
+  "..X...$.....H.......H.....$.",
+  "############H###########H###",
+  "..$.........H...$.......H...",
+  "############################",
+  "============================",
+]},
+{ name:"BURIED TREASURE", rows:[
+  "....................H.......",
+  "....................H.......",
+  "...$......----------H.....$.",
+  "######H#############H#######",
+  "......H.....................",
+  "......H-----------..........",
+  "..$...H.........X.......$...",
+  "##H##########H##############",
+  "..H..........H------$.......",
+  "..H..........H....######....",
+  "..H.....$....H.......$...X..",
+  "#########H################H#",
+  ".........H...$..&..$......H.",
+  ".........H###########.....H.",
+  "############################",
+  "============================",
+]},
+{ name:"THE SCAFFOLD", rows:[
+  "..............H.............",
+  "..............H.............",
+  "..------------H...$.....$...",
+  "####H#########H#########H###",
+  "....H...................H...",
+  "....H...$.....X.....$...H...",
+  "#########H#########H########",
+  ".........H---------H........",
+  "..$......H.........H.....$..",
+  "##H######################H##",
+  "..H-----....$............H..",
+  "..H.....#########...X....H..",
+  "######H##############H######",
+  "..$...H.....$.&......H....$.",
+  "############################",
+  "============================",
+]},
+{ name:"HIDDEN LADDER", rows:[
+  "..............S.............",
+  "..............S.............",
+  "..............S.............",
+  "....$.........S.........$...",
+  "########H###########H#######",
+  "........H-----------H.......",
+  "........H...........H.......",
+  "..$.....H.....$.....H...X.$.",
+  "####H###################H###",
+  "....H...................H...",
+  "....H---------$.........H...",
+  "....H...$.......X...$...H...",
+  "###########H#####H##########",
+  "..######X$.H..&..H.$######..",
+  "############################",
+  "============================",
+]},
+{ name:"LAST VAULT", rows:[
+  ".............S..............",
+  ".............S..............",
+  "..$.......$..S-----------...",
+  "#######H#############H######",
+  ".......H....................",
+  "...$...H.......$.X...H......",
+  "##H#######################H#",
+  "..H-----------......$.....H.",
+  "..H.....X.....#######.....H.",
+  "###########H#####H##########",
+  "...........H.....H..........",
+  "...$..X....H.....H....X..$..",
+  "#####H#################H####",
+  "..&..H.$.###########.$.H....",
+  "############################",
+  "============================",
+]},
+];
+
+/* ============================================================
+   セットアップ
+   ============================================================ */
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const hScore = document.getElementById('hScore');
+const hLevel = document.getElementById('hLevel');
+const hGold  = document.getElementById('hGold');
+const hLives = document.getElementById('hLives');
+
+let map, holeGrid, holes, golds, enemies, player;
+let revealed, levelIdx = 0, lives = 3, score = 0, hiScore = 0;
+let mode = 'title';          // title|ready|play|dying|clear|gameover|allclear
+let timer = 0, frame = 0, shake = 0;
+
+const key = {};
+const clamp = (v,a,b) => v < a ? a : v > b ? b : v;
+const approach = (v,t,s) => Math.abs(v-t) <= s ? t : v + Math.sign(t-v)*s;
+const solidT = t => t === BRICK || t === SOLID;
+
+/* ---------- サウンド ---------- */
+let actx = null, muted = false;
+function beep(freq, dur, type = 'square', vol = 0.05){
+  if (muted) return;
+  try{
+    if (!actx) actx = new (window.AudioContext||window.webkitAudioContext)();
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = type; o.frequency.setValueAtTime(freq, actx.currentTime);
+    g.gain.setValueAtTime(vol, actx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0008, actx.currentTime + dur);
+    o.connect(g); g.connect(actx.destination);
+    o.start(); o.stop(actx.currentTime + dur);
+  }catch(e){/* 音が出せない環境は無視 */}
+}
+function sweep(f1, f2, dur, type = 'sawtooth', vol = 0.05){
+  if (muted) return;
+  try{
+    if (!actx) actx = new (window.AudioContext||window.webkitAudioContext)();
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(f1, actx.currentTime);
+    o.frequency.exponentialRampToValueAtTime(Math.max(20,f2), actx.currentTime + dur);
+    g.gain.setValueAtTime(vol, actx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0008, actx.currentTime + dur);
+    o.connect(g); g.connect(actx.destination);
+    o.start(); o.stop(actx.currentTime + dur);
+  }catch(e){}
+}
+
+/* ============================================================
+   ステージ読み込み
+   ============================================================ */
+function loadLevel(idx){
+  const src = LEVELS[idx].rows;
+  map = []; golds = []; enemies = []; holes = [];
+  holeGrid = Array.from({length:ROWS}, () => new Array(COLS).fill(null));
+  revealed = false;
+  let start = {x:1, y:1};
+
+  for (let y = 0; y < ROWS; y++){
+    const row = (src[y] || '').padEnd(COLS, '.');
+    map[y] = [];
+    for (let x = 0; x < COLS; x++){
+      const c = row[x];
+      if (c === '$'){ map[y][x] = EMPTY; golds.push({x, y}); }
+      else if (c === '&'){ map[y][x] = EMPTY; start = {x, y}; }
+      else if (c === 'X'){ map[y][x] = EMPTY; enemies.push(makeEnemy(x, y)); }
+      else map[y][x] = (c in CHAR) ? CHAR[c] : EMPTY;
+    }
+  }
+  player = {
+    px:start.x*TS, py:start.y*TS, sx:start.x, sy:start.y,
+    dir:1, anim:0, state:'run', digTimer:0, digCell:null, dead:0
+  };
+}
+
+function makeEnemy(x, y){
+  return {
+    px:x*TS, py:y*TS, dir:1, anim:0, state:'run',
+    trap:0, escape:null, gold:null, pending:null, dropWait:0, dead:0, think:0, path:null
+  };
+}
+
+// 金塊を置ける足場のあるマスを探す（宙に浮いた回収不能な配置を防ぐ）
+function freeGoldCell(preferTop){
+  const list = [];
+  for (let y = 0; y < ROWS; y++){
+    for (let x = 0; x < COLS; x++){
+      if (eff(x, y) !== EMPTY) continue;
+      if (golds.some(g => g.x === x && g.y === y)) continue;
+      const b = eff(x, y+1);
+      if (b !== BRICK && b !== SOLID && b !== LADDER) continue;
+      if (Math.abs(x - player.px/TS) < 2 && Math.abs(y - player.py/TS) < 2) continue;
+      list.push({x, y});
+    }
+  }
+  if (!list.length) return null;
+  const top = list.filter(c => c.y <= 5);
+  const pool = (preferTop && top.length) ? top : list;
+  return pool[(Math.random()*pool.length) | 0];
+}
+
+function resetPositions(){
+  player.px = player.sx*TS; player.py = player.sy*TS;
+  player.digTimer = 0; player.digCell = null; player.state = 'run'; player.anim = 0;
+  for (const e of enemies){
+    // 敵が持ち去った金塊は必ず盤面に戻す（回収不能で詰むのを防ぐ）
+    const held = e.gold || e.pending;
+    if (held){ golds.push({x:held.x, y:held.y}); e.gold = null; e.pending = null; }
+  }
+  // 敵を初期位置へ戻す
+  const src = LEVELS[levelIdx].rows;
+  let i = 0;
+  for (let y = 0; y < ROWS; y++){
+    const row = (src[y] || '').padEnd(COLS, '.');
+    for (let x = 0; x < COLS; x++){
+      if (row[x] === 'X' && enemies[i]){
+        const e = enemies[i++];
+        e.px = x*TS; e.py = y*TS; e.trap = 0; e.escape = null;
+        e.dead = 0; e.gold = null; e.state = 'run'; e.path = null;
+      }
+    }
+  }
+  holes.length = 0;
+  for (let y = 0; y < ROWS; y++) holeGrid[y].fill(null);
+}
+
+/* ============================================================
+   タイル参照
+   ============================================================ */
+function raw(x, y){
+  if (x < 0 || x >= COLS || y < 0 || y >= ROWS) return SOLID;
+  return map[y][x];
+}
+// 実効タイル（穴・隠し梯子を反映）
+function eff(x, y){
+  if (x < 0 || x >= COLS || y < 0 || y >= ROWS) return SOLID;
+  const h = holeGrid[y][x];
+  if (h && h.t < HOLE_LIFE - HOLE_CLOSE*0.35) return EMPTY;
+  const t = map[y][x];
+  if (t === HID) return revealed ? LADDER : EMPTY;
+  return t;
+}
+
+/* ============================================================
+   移動処理（自機・敵で共有）
+   ============================================================ */
+function trappedEnemyUnder(e){
+  for (const en of enemies){
+    if (!en.trap || en.dead) continue;
+    if (Math.abs(en.px - e.px) < TS*0.7 && en.py - e.py > TS*0.55 && en.py - e.py < TS*1.5)
+      return en;
+  }
+  return null;
+}
+
+function moveEntity(e, ix, iy, spd, climb, fallSpd, isPlayer){
+  const cx = Math.round(e.px/TS), cy = Math.round(e.py/TS);
+  const alignedY = Math.abs(e.py - cy*TS) < 0.6;
+  const here = eff(cx, cy);
+  const cyF = Math.floor(e.py/TS), cyC = Math.ceil(e.py/TS);
+  const onLadder = eff(cx, cyF) === LADDER || eff(cx, cyC) === LADDER;
+  const below = eff(cx, cy+1);
+  const standOn = below === BRICK || below === SOLID || below === LADDER;
+  const onRope = here === ROPE && alignedY;
+
+  let support = onLadder || (alignedY && (onRope || standOn));
+  // 穴にはまった敵の頭に乗れる
+  let head = null;
+  if (isPlayer && !support){ head = trappedEnemyUnder(e); if (head) support = true; }
+  // ロープから下へ降りる
+  if (support && onRope && iy > 0 && !standOn && !onLadder) support = false;
+
+  /* --- 落下 --- */
+  if (!support){
+    e.state = 'fall';
+    e.px = approach(e.px, cx*TS, fallSpd);
+    let ny = e.py + fallSpd;
+    const bot = Math.floor((ny + TS - 1)/TS);
+    const bt = eff(cx, bot);
+    if (bt === BRICK || bt === SOLID || bt === LADDER){
+      ny = (bot - 1)*TS;
+    } else {
+      const r = Math.floor(ny/TS);
+      if (r*TS > e.py + 0.01 && r*TS <= ny && eff(cx, r) === ROPE) ny = r*TS;
+      if (isPlayer){
+        const h = trappedEnemyUnder({px:e.px, py:ny});
+        if (h && ny > h.py - TS) ny = h.py - TS;
+      }
+    }
+    e.py = ny;
+    return;
+  }
+
+  e.state = onRope ? 'rope' : (onLadder ? 'climb' : 'run');
+  let moved = false;
+
+  /* --- 上下 --- */
+  if (iy < 0 && onLadder){
+    const ny = e.py - climb;
+    const top = Math.floor(ny/TS);
+    e.py = solidT(eff(cx, top)) ? Math.max(e.py, (top+1)*TS) : ny;
+    e.px = approach(e.px, cx*TS, climb);
+    e.state = 'climb'; e.anim += climb; moved = true;
+  } else if (iy > 0){
+    const nb = eff(cx, cy+1);
+    if (!solidT(nb) && !(head && nb !== LADDER)){
+      e.py += climb;
+      e.px = approach(e.px, cx*TS, climb);
+      e.state = nb === LADDER ? 'climb' : 'fall';
+      e.anim += climb; moved = true;
+    }
+  }
+
+  /* --- 左右 --- */
+  if (!moved && ix !== 0){
+    e.dir = ix;
+    if (!alignedY){
+      e.py = approach(e.py, cy*TS, spd);
+    } else {
+      const nx = e.px + ix*spd;
+      const lead = ix > 0 ? Math.floor((nx + TS - 1)/TS) : Math.floor(nx/TS);
+      if (solidT(eff(lead, cy))) e.px = ix > 0 ? (lead-1)*TS : (lead+1)*TS;
+      else e.px = nx;
+    }
+    e.anim += spd; moved = true;
+  }
+  if (!moved) e.anim += 0.15;
+  e.px = clamp(e.px, 0, (COLS-1)*TS);
+  e.py = clamp(e.py, 0, (ROWS-1)*TS);
+}
+
+/* ============================================================
+   穴掘り
+   ============================================================ */
+function tryDig(dir){
+  if (mode !== 'play' || player.digTimer > 0) return;
+  const cx = Math.round(player.px/TS), cy = Math.round(player.py/TS);
+  if (Math.abs(player.py - cy*TS) > 2) return;
+  const under = eff(cx, cy+1);
+  if (!solidT(under)) return;                      // 足場が必要
+  const h = eff(cx, cy);
+  if (h === LADDER || h === ROPE) return;          // 梯子・ロープ上では不可
+  const tx = cx + dir, ty = cy + 1;
+  if (raw(tx, ty) !== BRICK || holeGrid[ty][tx]) return;
+  if (eff(tx, cy) !== EMPTY) return;               // 掘る方向が塞がっていたら不可
+  player.digTimer = DIG_TIME;
+  player.digCell = {x:tx, y:ty};
+  player.dir = dir;
+  sweep(420, 120, 0.22, 'square', 0.05);
+}
+
+function openHole(x, y){
+  const h = {x, y, t:0};
+  holes.push(h); holeGrid[y][x] = h;
+}
+
+function updateHoles(){
+  for (let i = holes.length - 1; i >= 0; i--){
+    const h = holes[i];
+    h.t++;
+    if (h.t >= HOLE_LIFE){
+      holeGrid[h.y][h.x] = null;
+      holes.splice(i, 1);
+      // 埋まった瞬間に中にいる者を潰す
+      for (const e of enemies){
+        if (e.dead) continue;
+        if (Math.round(e.px/TS) === h.x && Math.round(e.py/TS) === h.y) killEnemy(e);
+      }
+      if (mode === 'play' &&
+          Math.round(player.px/TS) === h.x && Math.round(player.py/TS) === h.y) killPlayer();
+      shake = Math.max(shake, 4);
+    }
+  }
+}
+
+/* ============================================================
+   敵AI（幅優先探索で自機へ向かう）
+   ============================================================ */
+function passable(x, y){ return !solidT(eff(x, y)); }
+
+function nextStep(sx, sy, gx, gy){
+  if (sx === gx && sy === gy) return null;
+  const seen = new Int16Array(COLS*ROWS).fill(-1);
+  const prev = new Int32Array(COLS*ROWS).fill(-1);
+  const q = [sy*COLS + sx];
+  seen[sy*COLS + sx] = 0;
+  let head = 0, goal = -1;
+  while (head < q.length){
+    const id = q[head++];
+    const x = id % COLS, y = (id / COLS) | 0;
+    if (x === gx && y === gy){ goal = id; break; }
+    const t = eff(x, y), bl = eff(x, y+1);
+    const canWalk = t === LADDER || t === ROPE ||
+                    bl === BRICK || bl === SOLID || bl === LADDER;
+    const nb = [];
+    if (canWalk){
+      if (passable(x-1, y)) nb.push([x-1, y]);
+      if (passable(x+1, y)) nb.push([x+1, y]);
+    }
+    if (t === LADDER && passable(x, y-1)) nb.push([x, y-1]);
+    if (passable(x, y+1)) nb.push([x, y+1]);
+    for (const [nx, ny] of nb){
+      if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) continue;
+      const nid = ny*COLS + nx;
+      if (seen[nid] !== -1) continue;
+      seen[nid] = seen[id] + 1; prev[nid] = id; q.push(nid);
+    }
+  }
+  if (goal < 0) return null;
+  let cur = goal;
+  while (prev[cur] !== -1 && prev[cur] !== sy*COLS + sx) cur = prev[cur];
+  if (prev[cur] === -1) return null;
+  return {x: cur % COLS, y: (cur / COLS) | 0};
+}
+
+function killEnemy(e){
+  e.dead = RESPAWN;
+  e.trap = 0; e.escape = null;
+  score += SC_ENEMY;
+  if (e.gold){ e.pending = e.gold; e.gold = null; }
+  beep(140, 0.2, 'square', 0.06);
+}
+
+function respawnEnemy(e){
+  const cand = [];
+  for (let y = 0; y < 4; y++)
+    for (let x = 0; x < COLS; x++)
+      if (eff(x, y) === EMPTY && Math.abs(x - player.px/TS) > 4) cand.push({x, y});
+  const c = cand.length ? cand[(Math.random()*cand.length)|0] : {x:1, y:0};
+  e.px = c.x*TS; e.py = c.y*TS; e.state = 'fall'; e.path = null; e.think = 0;
+  if (e.pending){
+    const g = freeGoldCell(true) || e.pending;
+    golds.push({x:g.x, y:g.y});
+    e.pending = null;
+  }
+}
+
+function updateEnemy(e){
+  if (e.dead > 0){
+    e.dead--;
+    if (e.dead === 0) respawnEnemy(e);
+    return;
+  }
+
+  const cx = Math.round(e.px/TS), cy = Math.round(e.py/TS);
+  const alignedX = Math.abs(e.px - cx*TS) < 1.0;
+  const alignedY = Math.abs(e.py - cy*TS) < 1.0;
+
+  /* 穴からの脱出 */
+  if (e.escape){
+    const es = e.escape;
+    if (es.phase === 0){
+      e.py -= E_CLIMB;
+      e.px = approach(e.px, es.x0*TS, E_CLIMB);
+      if (e.py <= (es.y0 - 1)*TS){ e.py = (es.y0 - 1)*TS; es.phase = 1; }
+    } else {
+      e.px = approach(e.px, (es.x0 + es.dir)*TS, E_SPD);
+      if (Math.abs(e.px - (es.x0 + es.dir)*TS) < 0.01){ e.escape = null; e.trap = 0; }
+    }
+    e.anim += 1; e.state = 'climb';
+    return;
+  }
+
+  /* 穴にはまっている */
+  const hole = holeGrid[cy] && holeGrid[cy][cx];
+  if (hole && alignedX && alignedY && solidT(eff(cx, cy+1))){
+    let dir = 0;
+    if (solidT(eff(cx-1, cy)) && !solidT(eff(cx-1, cy-1))) dir = -1;
+    else if (solidT(eff(cx+1, cy)) && !solidT(eff(cx+1, cy-1))) dir = 1;
+    if (dir !== 0){
+      e.trap++;
+      e.state = 'trap'; e.anim += 0.4;
+      if (e.trap > TRAP_TIME){ e.escape = {x0:cx, y0:cy, dir, phase:0}; }
+      return;
+    }
+  }
+  e.trap = 0;
+
+  /* 金塊の拾得と落下 */
+  if (!e.gold){
+    for (let i = 0; i < golds.length; i++){
+      if (golds[i].x === cx && golds[i].y === cy && alignedY){
+        e.gold = golds.splice(i, 1)[0];
+        e.dropWait = 200 + (Math.random()*260 | 0);
+        beep(660, 0.06, 'triangle', 0.03);
+        break;
+      }
+    }
+  } else {
+    e.dropWait--;
+    const free = eff(cx, cy) === EMPTY && solidT(eff(cx, cy+1)) &&
+                 !golds.some(g => g.x === cx && g.y === cy);
+    if (e.dropWait <= 0 && free && alignedX && alignedY){
+      golds.push({x:cx, y:cy}); e.gold = null;
+    }
+  }
+
+  /* 経路探索 */
+  if (--e.think <= 0 || !e.path){
+    e.think = 5;
+    e.path = nextStep(cx, cy, Math.round(player.px/TS), Math.round(player.py/TS));
+  }
+  let ix = 0, iy = 0;
+  if (e.path){
+    if (e.path.y !== cy) iy = Math.sign(e.path.y - cy);
+    else if (e.path.x !== cx) ix = Math.sign(e.path.x - cx);
+  } else {
+    ix = Math.sign(player.px - e.px);
+  }
+  moveEntity(e, ix, iy, E_SPD, E_CLIMB, E_FALL, false);
+}
+
+/* ============================================================
+   自機
+   ============================================================ */
+function killPlayer(){
+  if (mode !== 'play') return;
+  mode = 'dying'; timer = 70; shake = 8;
+  sweep(500, 60, 0.6, 'sawtooth', 0.07);
+}
+
+function updatePlayer(){
+  if (player.digTimer > 0){
+    player.digTimer--;
+    if (player.digTimer === 0 && player.digCell){
+      const c = player.digCell;
+      if (raw(c.x, c.y) === BRICK && !holeGrid[c.y][c.x]) openHole(c.x, c.y);
+      player.digCell = null;
+      beep(200, 0.12, 'square', 0.05);
+    }
+    return;
+  }
+  let ix = 0, iy = 0;
+  if (key.left) ix--;
+  if (key.right) ix++;
+  if (key.up) iy--;
+  if (key.down) iy++;
+  moveEntity(player, ix, iy, P_SPD, P_CLIMB, P_FALL, true);
+
+  /* 金塊回収 */
+  const cx = Math.round(player.px/TS), cy = Math.round(player.py/TS);
+  for (let i = 0; i < golds.length; i++){
+    if (golds[i].x === cx && golds[i].y === cy){
+      golds.splice(i, 1); score += SC_GOLD;
+      beep(880, 0.07, 'triangle', 0.05);
+      setTimeout(() => beep(1320, 0.09, 'triangle', 0.04), 55);
+      break;
+    }
+  }
+
+  /* 隠し梯子の出現 */
+  if (!revealed && golds.length === 0 && !enemies.some(e => e.gold || e.pending)){
+    revealed = true; shake = 5;
+    sweep(300, 900, 0.5, 'triangle', 0.05);
+  }
+
+  /* 衝突判定 */
+  for (const e of enemies){
+    if (e.dead) continue;
+    if (e.trap && player.py + TS <= e.py + 8) continue;   // 穴の中の敵は踏める
+    if (Math.abs(e.px - player.px) < TS*0.62 && Math.abs(e.py - player.py) < TS*0.62){
+      killPlayer(); return;
+    }
+  }
+
+  /* 面クリア */
+  if (revealed && Math.round(player.py/TS) <= 0){
+    mode = 'clear'; timer = 110;
+    score += SC_CLEAR + lives*100;
+    beep(660, 0.1, 'triangle', 0.06);
+    setTimeout(() => beep(880, 0.1, 'triangle', 0.06), 110);
+    setTimeout(() => beep(1320, 0.22, 'triangle', 0.06), 220);
+  }
+}
+
+/* ============================================================
+   ゲーム進行
+   ============================================================ */
+function startGame(){
+  levelIdx = 0; lives = 3; score = 0;
+  loadLevel(levelIdx);
+  mode = 'ready'; timer = 80;
+}
+function nextLevel(){
+  levelIdx++;
+  if (levelIdx >= LEVELS.length){ mode = 'allclear'; timer = 0; return; }
+  loadLevel(levelIdx);
+  mode = 'ready'; timer = 80;
+}
+
+function update(){
+  frame++;
+  if (shake > 0) shake *= 0.88;
+
+  if (mode === 'play'){
+    updatePlayer();
+    if (mode === 'play'){
+      for (const e of enemies) updateEnemy(e);
+      updateHoles();
+    }
+  } else if (mode === 'ready'){
+    if (--timer <= 0) mode = 'play';
+  } else if (mode === 'dying'){
+    if (--timer <= 0){
+      lives--;
+      if (lives <= 0){ mode = 'gameover'; timer = 0; hiScore = Math.max(hiScore, score); }
+      else { resetPositions(); mode = 'ready'; timer = 60; }
+    }
+  } else if (mode === 'clear'){
+    if (--timer <= 0) nextLevel();
+  }
+
+  hScore.textContent = score;
+  hLevel.textContent = Math.min(levelIdx + 1, LEVELS.length);
+  hGold.textContent = mode === 'title'
+    ? 0 : golds.length + enemies.filter(e => e.gold || e.pending).length;
+  hLives.textContent = lives > 0 ? '♥'.repeat(lives) : '—';
+}
+
+/* ============================================================
+   描画
+   ============================================================ */
+function rnd(x, y){ return ((x*73856093) ^ (y*19349663)) % 100 / 100; }
+
+function drawBrick(x, y, px, py, crumble){
+  const s = TS;
+  let h = s;
+  if (crumble !== undefined){ h = s * crumble; if (h <= 0) return; }
+  const g = ctx.createLinearGradient(px, py, px, py + s);
+  g.addColorStop(0, '#a04a32'); g.addColorStop(1, '#6d2f21');
+  ctx.fillStyle = g;
+  ctx.fillRect(px, py + (s - h), s, h);
+  ctx.fillStyle = 'rgba(255,180,140,.18)';
+  ctx.fillRect(px, py + (s - h), s, 2);
+  ctx.strokeStyle = 'rgba(20,8,6,.55)'; ctx.lineWidth = 1;
+  ctx.beginPath();
+  const mid = py + s/2;
+  if (mid > py + (s - h)){ ctx.moveTo(px, mid + .5); ctx.lineTo(px + s, mid + .5); }
+  const off = ((x + y) % 2) ? s/2 : 0;
+  ctx.moveTo(px + off + .5, py + (s - h)); ctx.lineTo(px + off + .5, mid);
+  ctx.moveTo(px + ((off + s/2) % s) + .5, mid); ctx.lineTo(px + ((off + s/2) % s) + .5, py + s);
+  ctx.stroke();
+}
+
+function drawSolid(px, py){
+  const s = TS;
+  const g = ctx.createLinearGradient(px, py, px, py + s);
+  g.addColorStop(0, '#59637d'); g.addColorStop(1, '#333c52');
+  ctx.fillStyle = g; ctx.fillRect(px, py, s, s);
+  ctx.fillStyle = 'rgba(255,255,255,.12)'; ctx.fillRect(px + 2, py + 2, s - 4, 2);
+  ctx.strokeStyle = 'rgba(0,0,0,.45)'; ctx.strokeRect(px + .5, py + .5, s - 1, s - 1);
+}
+
+function drawLadder(px, py, hidden){
+  const s = TS;
+  ctx.strokeStyle = hidden ? '#7ef7d8' : '#e0ad4b';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(px + 4.5, py); ctx.lineTo(px + 4.5, py + s);
+  ctx.moveTo(px + s - 4.5, py); ctx.lineTo(px + s - 4.5, py + s);
+  ctx.stroke();
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = hidden ? '#b6fff0' : '#f4d489';
+  ctx.beginPath();
+  ctx.moveTo(px + 4, py + 6.5); ctx.lineTo(px + s - 4, py + 6.5);
+  ctx.moveTo(px + 4, py + 17.5); ctx.lineTo(px + s - 4, py + 17.5);
+  ctx.stroke();
+}
+
+function drawRope(px, py){
+  const s = TS;
+  ctx.strokeStyle = '#c79a5b'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(px, py + 3.5); ctx.lineTo(px + s, py + 3.5); ctx.stroke();
+  ctx.strokeStyle = 'rgba(199,154,91,.5)'; ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(px + 6.5, py + 4); ctx.lineTo(px + 6.5, py + 8);
+  ctx.moveTo(px + 17.5, py + 4); ctx.lineTo(px + 17.5, py + 8);
+  ctx.stroke();
+}
+
+function drawGold(px, py, t){
+  const s = TS, cxp = px + s/2, cyp = py + s/2 + Math.sin(t/22) * 1.2;
+  const w = 7 + Math.sin(t/16) * 0.8;
+  const g = ctx.createRadialGradient(cxp - 2, cyp - 3, 1, cxp, cyp, 10);
+  g.addColorStop(0, '#fff4c0'); g.addColorStop(.5, '#ffcf4a'); g.addColorStop(1, '#b47c12');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.ellipse(cxp, cyp, w, 8, 0, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle = 'rgba(120,78,10,.8)'; ctx.lineWidth = 1; ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,.85)';
+  ctx.fillRect(cxp - 3, cyp - 4, 2, 3);
+}
+
+function drawHole(h, px, py){
+  const left = HOLE_LIFE - h.t;
+  ctx.fillStyle = '#05070d';
+  ctx.fillRect(px, py, TS, TS);
+  ctx.fillStyle = 'rgba(0,0,0,.6)';
+  ctx.fillRect(px, py, TS, 3);
+  if (left < HOLE_CLOSE){
+    const k = 1 - left / HOLE_CLOSE;
+    drawBrick(h.x, h.y, px, py, k);
+    if (((frame >> 2) & 1) && left < HOLE_CLOSE*0.5){
+      ctx.fillStyle = 'rgba(255,120,80,.25)';
+      ctx.fillRect(px, py, TS, TS);
+    }
+  }
+}
+
+/* ---- キャラクター ---- */
+function drawFigure(px, py, dir, state, anim, pal, opts){
+  const s = TS, cxp = px + s/2, base = py + s;
+  const ph = Math.sin(anim/3.2);
+  ctx.save();
+  ctx.translate(cxp, base);
+  if (opts && opts.rot) ctx.rotate(opts.rot);
+  if (opts && opts.alpha !== undefined) ctx.globalAlpha = opts.alpha;
+  ctx.scale(dir >= 0 ? 1 : -1, 1);
+
+  // 影
+  ctx.fillStyle = 'rgba(0,0,0,.28)';
+  ctx.beginPath(); ctx.ellipse(0, -1, 7, 2.2, 0, 0, Math.PI*2); ctx.fill();
+
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = pal.limb; ctx.lineWidth = 2.4;
+
+  // 脚
+  ctx.beginPath();
+  if (state === 'climb'){
+    ctx.moveTo(-1, -9); ctx.lineTo(-4, -1 - ph*2);
+    ctx.moveTo(1, -9);  ctx.lineTo(4, -1 + ph*2);
+  } else if (state === 'rope'){
+    ctx.moveTo(-1, -9); ctx.lineTo(-3 + ph, -1);
+    ctx.moveTo(1, -9);  ctx.lineTo(4 + ph, -2);
+  } else if (state === 'fall'){
+    ctx.moveTo(-1, -9); ctx.lineTo(-5, -2); ctx.moveTo(1, -9); ctx.lineTo(4, -3);
+  } else {
+    ctx.moveTo(-1, -9); ctx.lineTo(-2 + ph*4, -1);
+    ctx.moveTo(1, -9);  ctx.lineTo(2 - ph*4, -1);
+  }
+  ctx.stroke();
+
+  // 胴
+  ctx.strokeStyle = pal.body; ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.moveTo(0, -9); ctx.lineTo(0, -15); ctx.stroke();
+
+  // 腕
+  ctx.strokeStyle = pal.limb; ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  if (state === 'climb'){
+    ctx.moveTo(0, -14); ctx.lineTo(-4, -19 + ph*2);
+    ctx.moveTo(0, -14); ctx.lineTo(4, -19 - ph*2);
+  } else if (state === 'rope'){
+    ctx.moveTo(0, -14); ctx.lineTo(-3, -22);
+    ctx.moveTo(0, -14); ctx.lineTo(3, -22);
+  } else if (state === 'dig'){
+    ctx.moveTo(0, -14); ctx.lineTo(8, -12);
+    ctx.moveTo(0, -14); ctx.lineTo(5, -17);
+  } else if (state === 'fall'){
+    ctx.moveTo(0, -14); ctx.lineTo(-5, -20); ctx.moveTo(0, -14); ctx.lineTo(5, -20);
+  } else {
+    ctx.moveTo(0, -14); ctx.lineTo(-2 - ph*4, -10);
+    ctx.moveTo(0, -14); ctx.lineTo(2 - ph*4, -10);
+  }
+  ctx.stroke();
+
+  // 頭
+  ctx.fillStyle = pal.head;
+  ctx.beginPath(); ctx.arc(0, -18.5, 4, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = pal.eye;
+  ctx.fillRect(1, -19.5, 2.4, 1.8);
+  ctx.restore();
+}
+
+const PAL_P = { body:'#39d7ff', limb:'#bfefff', head:'#eaf7ff', eye:'#0a2233' };
+const PAL_E = { body:'#ff4f6d', limb:'#ffb0bd', head:'#ffe1e6', eye:'#3a0410' };
+
+function draw(){
+  ctx.save();
+  if (shake > 0.4){
+    ctx.translate((Math.random()-.5)*shake, (Math.random()-.5)*shake);
+  }
+  // 背景
+  ctx.fillStyle = '#070a12';
+  ctx.fillRect(-10, -10, cv.width + 20, cv.height + 20);
+  ctx.strokeStyle = 'rgba(60,80,130,.10)'; ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let x = 0; x <= COLS; x++){ ctx.moveTo(x*TS + .5, 0); ctx.lineTo(x*TS + .5, cv.height); }
+  for (let y = 0; y <= ROWS; y++){ ctx.moveTo(0, y*TS + .5); ctx.lineTo(cv.width, y*TS + .5); }
+  ctx.stroke();
+
+  if (mode !== 'title' && map){
+    // 出口ライン
+    if (revealed){
+      const a = .18 + Math.sin(frame/12)*.12;
+      ctx.fillStyle = `rgba(126,247,216,${a})`;
+      ctx.fillRect(0, 0, cv.width, 3);
+    }
+    // タイル
+    for (let y = 0; y < ROWS; y++){
+      for (let x = 0; x < COLS; x++){
+        const px = x*TS, py = y*TS;
+        const h = holeGrid[y][x];
+        const t = map[y][x];
+        if (h){ drawHole(h, px, py); continue; }
+        if (t === BRICK){
+          const c = (player.digCell && player.digCell.x === x && player.digCell.y === y)
+                    ? (player.digTimer / DIG_TIME) : undefined;
+          drawBrick(x, y, px, py, c);
+        }
+        else if (t === SOLID) drawSolid(px, py);
+        else if (t === LADDER) drawLadder(px, py, false);
+        else if (t === HID && revealed) drawLadder(px, py, true);
+        else if (t === ROPE) drawRope(px, py);
+      }
+    }
+    // 金塊
+    for (const g of golds) drawGold(g.x*TS, g.y*TS, frame + g.x*9 + g.y*5);
+    // 敵
+    for (const e of enemies){
+      if (e.dead > 0){
+        if ((frame >> 2) & 1) continue;
+        ctx.globalAlpha = .5;
+      }
+      drawFigure(e.px, e.py, e.dir, e.state === 'trap' ? 'climb' : e.state, e.anim, PAL_E);
+      ctx.globalAlpha = 1;
+      if (e.gold){
+        ctx.fillStyle = '#ffcf4a';
+        ctx.beginPath(); ctx.arc(e.px + TS/2, e.py + 2, 3, 0, Math.PI*2); ctx.fill();
+      }
+    }
+    // 自機
+    if (mode === 'dying'){
+      const k = 1 - timer/70;
+      drawFigure(player.px, player.py - k*10, player.dir, 'fall', player.anim, PAL_P,
+                 {rot:k*3.6, alpha:1 - k*0.8});
+    } else if (mode !== 'gameover'){
+      const st = player.digTimer > 0 ? 'dig' : player.state;
+      drawFigure(player.px, player.py, player.dir, st, player.anim, PAL_P);
+    }
+  }
+  ctx.restore();
+
+  /* ---- オーバーレイ ---- */
+  ctx.textAlign = 'center';
+  if (mode === 'title'){
+    panel();
+    ctx.fillStyle = '#ffcf4a'; ctx.font = 'bold 40px "Courier New",monospace';
+    ctx.fillText('GOLD RAIDER', cv.width/2, 130);
+    ctx.fillStyle = '#5ff0d8'; ctx.font = '15px "Courier New",monospace';
+    ctx.fillText('- ロードランナー風 アクションパズル -', cv.width/2, 160);
+    ctx.fillStyle = '#c9d4ee'; ctx.font = '13px "Courier New",monospace';
+    ctx.fillText('金塊をすべて集めて最上段へ脱出せよ', cv.width/2, 205);
+    ctx.fillText('Z / X でロボットの足元を掘って落とせ', cv.width/2, 228);
+    if ((frame >> 4) & 1){
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 16px "Courier New",monospace';
+      ctx.fillText('PRESS  ENTER  /  TAP  TO  START', cv.width/2, 285);
+    }
+    if (hiScore) {
+      ctx.fillStyle = '#8fa2cc'; ctx.font = '12px "Courier New",monospace';
+      ctx.fillText('HI-SCORE ' + hiScore, cv.width/2, 320);
+    }
+  } else if (mode === 'ready'){
+    ctx.fillStyle = 'rgba(5,8,16,.55)'; ctx.fillRect(0, 150, cv.width, 84);
+    ctx.fillStyle = '#5ff0d8'; ctx.font = 'bold 22px "Courier New",monospace';
+    ctx.fillText(`STAGE ${levelIdx+1}  ${LEVELS[levelIdx].name}`, cv.width/2, 185);
+    ctx.fillStyle = '#ffcf4a'; ctx.font = '14px "Courier New",monospace';
+    ctx.fillText('READY', cv.width/2, 213);
+  } else if (mode === 'clear'){
+    ctx.fillStyle = 'rgba(5,8,16,.6)'; ctx.fillRect(0, 150, cv.width, 84);
+    ctx.fillStyle = '#ffcf4a'; ctx.font = 'bold 26px "Courier New",monospace';
+    ctx.fillText('STAGE CLEAR!', cv.width/2, 192);
+    ctx.fillStyle = '#c9d4ee'; ctx.font = '13px "Courier New",monospace';
+    ctx.fillText('+' + (SC_CLEAR + lives*100), cv.width/2, 216);
+  } else if (mode === 'gameover'){
+    panel();
+    ctx.fillStyle = '#ff5a72'; ctx.font = 'bold 34px "Courier New",monospace';
+    ctx.fillText('GAME OVER', cv.width/2, 165);
+    ctx.fillStyle = '#c9d4ee'; ctx.font = '15px "Courier New",monospace';
+    ctx.fillText('SCORE ' + score, cv.width/2, 200);
+    if ((frame >> 4) & 1){
+      ctx.fillStyle = '#fff'; ctx.font = '14px "Courier New",monospace';
+      ctx.fillText('PRESS ENTER / TAP', cv.width/2, 245);
+    }
+  } else if (mode === 'allclear'){
+    panel();
+    ctx.fillStyle = '#ffcf4a'; ctx.font = 'bold 32px "Courier New",monospace';
+    ctx.fillText('ALL STAGE CLEAR', cv.width/2, 160);
+    ctx.fillStyle = '#5ff0d8'; ctx.font = '15px "Courier New",monospace';
+    ctx.fillText('FINAL SCORE ' + score, cv.width/2, 196);
+    if ((frame >> 4) & 1){
+      ctx.fillStyle = '#fff'; ctx.font = '14px "Courier New",monospace';
+      ctx.fillText('PRESS ENTER / TAP', cv.width/2, 240);
+    }
+  } else if (mode === 'paused'){
+    ctx.fillStyle = 'rgba(5,8,16,.65)'; ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.fillStyle = '#5ff0d8'; ctx.font = 'bold 26px "Courier New",monospace';
+    ctx.fillText('PAUSE', cv.width/2, cv.height/2);
+  }
+  ctx.textAlign = 'left';
+}
+function panel(){
+  ctx.fillStyle = 'rgba(5,8,16,.78)';
+  ctx.fillRect(0, 0, cv.width, cv.height);
+}
+
+/* ============================================================
+   入力
+   ============================================================ */
+const MAP_KEY = {
+  ArrowLeft:'left', ArrowRight:'right', ArrowUp:'up', ArrowDown:'down',
+  a:'left', d:'right', w:'up', s:'down',
+  A:'left', D:'right', W:'up', S:'down'
+};
+window.addEventListener('keydown', ev => {
+  const k = MAP_KEY[ev.key];
+  if (k){ key[k] = true; ev.preventDefault(); }
+  if (ev.key === 'z' || ev.key === 'Z' || ev.key === ',') { tryDig(-1); ev.preventDefault(); }
+  if (ev.key === 'x' || ev.key === 'X' || ev.key === '.') { tryDig(1);  ev.preventDefault(); }
+  if (ev.key === 'Enter' || ev.key === ' '){
+    ev.preventDefault();
+    if (mode === 'title' || mode === 'gameover' || mode === 'allclear') startGame();
+  }
+  if (ev.key === 'p' || ev.key === 'P'){
+    if (mode === 'play') mode = 'paused';
+    else if (mode === 'paused') mode = 'play';
+  }
+  if (ev.key === 'r' || ev.key === 'R'){
+    if (mode === 'play' || mode === 'paused' || mode === 'dying'){
+      loadLevel(levelIdx); mode = 'ready'; timer = 50;
+    }
+  }
+  if (ev.key === 'm' || ev.key === 'M') muted = !muted;
+});
+window.addEventListener('keyup', ev => {
+  const k = MAP_KEY[ev.key];
+  if (k){ key[k] = false; ev.preventDefault(); }
+});
+window.addEventListener('blur', () => { for (const k in key) key[k] = false; });
+
+/* タッチ操作 */
+document.querySelectorAll('#pad button').forEach(btn => {
+  const k = btn.dataset.k;
+  const on = ev => {
+    ev.preventDefault();
+    if (k === 'digL') tryDig(-1);
+    else if (k === 'digR') tryDig(1);
+    else key[k] = true;
+  };
+  const off = ev => { ev.preventDefault(); if (k !== 'digL' && k !== 'digR') key[k] = false; };
+  btn.addEventListener('touchstart', on, {passive:false});
+  btn.addEventListener('touchend', off, {passive:false});
+  btn.addEventListener('touchcancel', off, {passive:false});
+  btn.addEventListener('mousedown', on);
+  btn.addEventListener('mouseup', off);
+  btn.addEventListener('mouseleave', off);
+});
+cv.addEventListener('pointerdown', () => {
+  if (mode === 'title' || mode === 'gameover' || mode === 'allclear') startGame();
+});
+
+/* ============================================================
+   メインループ（60fps 固定ステップ）
+   ============================================================ */
+let last = performance.now(), acc = 0;
+const STEP = 1000/60;
+function loop(now){
+  acc += Math.min(now - last, 200);
+  last = now;
+  while (acc >= STEP){ update(); acc -= STEP; }
+  draw();
+  requestAnimationFrame(loop);
+}
+loadLevel(0);
+mode = 'title';
+requestAnimationFrame(loop);
+
+// デバッグ用ハンドル（コンソールから状態を覗く / ステージ調整に使う）
+window.__gr = {
+  get player(){ return player; }, get enemies(){ return enemies; },
+  get golds(){ return golds; }, get holes(){ return holes; },
+  get mode(){ return mode; }, set mode(v){ mode = v; },
+  key, tryDig, cell: e => ({x:Math.round(e.px/TS), y:Math.round(e.py/TS)})
+};
+})();
+</script>
+</body>
+</html>
