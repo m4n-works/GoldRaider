@@ -259,11 +259,14 @@ grep -nE '<(script|link|img|iframe)[^>]*(src|href)=' index.html   # data: URI �
 
 ### できないこと（GitHub Pages の制約）
 
-GitHub Pages は **HTTP レスポンスヘッダを設定できない**。したがって以下は付けられない。
+GitHub Pages は **HTTP レスポンスヘッダを自分で設定できない**。実測（`curl -I`）した結果、
+付けられないものは次のとおり。
 
 - `X-Frame-Options` / CSP の `frame-ancestors`
   （`frame-ancestors` は仕様上 `<meta>` では無視されるため、meta では代替できない）
-- `Strict-Transport-Security`、`X-Content-Type-Options`
+- `X-Content-Type-Options: nosniff`
+- なお `Strict-Transport-Security: max-age=31556952` は GitHub 側が `*.github.io` に
+  付与しているため、こちらは有効になっている（`access-control-allow-origin: *` も GitHub 側の既定）
 
 つまり **第三者サイトからの iframe 埋め込みは禁止できない**。ただしこのゲームは
 入力も保存も通信もしないため、埋め込まれても奪われる情報がない。
